@@ -10,7 +10,7 @@ defmodule RsEther.Social.PlayerSession do
   """
   use GenServer, restart: :temporary
   alias RsEther.{MsgId, Names, Presence}
-  alias RsEther.Social.{ClanChannel, FriendChannel, FriendStore, FriendchatStore, IgnoreStore}
+  alias RsEther.Social.{ClanChannel, ClanStore, FriendChannel, FriendStore, FriendchatStore, IgnoreStore}
 
   @max_friends 200
   @max_ignores 100
@@ -265,7 +265,8 @@ defmodule RsEther.Social.PlayerSession do
       nil -> :ok
     end
 
-    {:noreply, state}
+    # The first profile is the login's: the name the clan channel lists them by.
+    {:noreply, if(old == nil, do: join_own_clan(state), else: state)}
   end
 
   def handle_cast({:friend_renamed, friend37, display, previous}, state) do
@@ -551,17 +552,10 @@ defmodule RsEther.Social.PlayerSession do
 
   @impl true
   def handle_call({:clan_join, hash, rank}, _from, state) do
-    with pid when pid != nil <- ClanChannel.whereis(hash),
-         {:ok, channel} <- ClanChannel.join(pid, channel_member(state, %{rank: rank})) do
-      affined = rank != -1
-      key = clan_key(affined)
-      state = clan_leave(state, key)
-      clans = Map.put(state.clans, key, %{hash: hash, pid: pid, mref: Process.monitor(pid)})
-      RsEther.WorldLink.send_to_rust({:clan_channel, state.user37, affined, channel})
-      {:reply, :ok, %{state | clans: clans}}
-    else
-      nil -> {:reply, {:error, :no_channel}, state}
-      error -> {:reply, error, state}
+    case join_clan(state, hash, rank) do
+      {:ok, state} -> {:reply, :ok, state}
+      {:error, :no_channel, state} -> {:reply, {:error, :no_channel}, state}
+      {:error, error, state} -> {:reply, error, state}
     end
   end
 
@@ -821,6 +815,42 @@ defmodule RsEther.Social.PlayerSession do
       extra
     )
   end
+
+  # Joins the clan channel `hash` at `rank` (-1: a guest), holding it as the
+  # affined channel unless the rank is a guest's.
+  defp join_clan(state, hash, rank) do
+    with pid when pid != nil <- ClanChannel.whereis(hash),
+         {:ok, channel} <- ClanChannel.join(pid, channel_member(state, %{rank: rank})) do
+      affined = rank != -1
+      key = clan_key(affined)
+      state = clan_leave(state, key)
+      clans = Map.put(state.clans, key, %{hash: hash, pid: pid, mref: Process.monitor(pid)})
+      RsEther.WorldLink.send_to_rust({:clan_channel, state.user37, affined, channel})
+      {:ok, %{state | clans: clans}}
+    else
+      nil -> {:error, :no_channel, state}
+      error -> {:error, error, state}
+    end
+  end
+
+  # Opens the channel of the clan the player belongs to, if any, and joins it
+  # at their rank.
+  defp join_own_clan(%{named: true} = state) do
+    case ClanStore.of_player(state.user37) do
+      nil ->
+        state
+
+      %{hash: hash, name: name, rank_talk: talk, rank_kick: kick, rank: rank} ->
+        with {:ok, _pid} <- ClanChannel.open(hash, name, talk, kick),
+             {:ok, state} <- join_clan(state, hash, rank) do
+          state
+        else
+          _ -> state
+        end
+    end
+  end
+
+  defp join_own_clan(state), do: state
 
   defp clan_key(true), do: :affined
   defp clan_key(false), do: :listened
