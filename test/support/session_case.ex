@@ -36,6 +36,24 @@ defmodule RsEther.SessionCase do
     )
     """)
 
+    # So does it own the clans (rs-db migration 0057): the columns ether reads.
+    RsEther.Repo.query!("""
+    CREATE TABLE IF NOT EXISTS clans (
+      id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      name TEXT NOT NULL,
+      rank_talk SMALLINT NOT NULL DEFAULT 0,
+      rank_kick SMALLINT NOT NULL DEFAULT 0
+    )
+    """)
+
+    RsEther.Repo.query!("""
+    CREATE TABLE IF NOT EXISTS clan_members (
+      player_id BIGINT PRIMARY KEY REFERENCES players (id) ON DELETE CASCADE,
+      clan_id BIGINT NOT NULL REFERENCES clans (id) ON DELETE CASCADE,
+      rank SMALLINT NOT NULL DEFAULT 0
+    )
+    """)
+
     RsEther.Repo.query!("""
     CREATE OR REPLACE FUNCTION display_name_hold_start() RETURNS TIMESTAMPTZ
       LANGUAGE sql STABLE AS $$ SELECT now() - interval '35 days' $$
